@@ -7,6 +7,9 @@ const TARGET_FRAMES: f64 = 2.0;
 const MAX_FRAMES: f64 = 12.0;
 
 pub fn init(device: &mut device::Device) {
+    if device.ui.audio.disabled || device.ui.video.headless {
+        return;
+    }
     ui::sdl_init(sdl3_sys::init::SDL_INIT_AUDIO);
     init_game_audio(device);
 }
@@ -43,6 +46,9 @@ pub fn reset_game_audio(device: &mut device::Device) {
 }
 
 fn reset_stream(audio: &mut ui::Audio) {
+    if audio.audio_stream.is_null() {
+        return;
+    }
     unsafe {
         sdl3_sys::audio::SDL_ClearAudioStream(audio.audio_stream);
         sdl3_sys::audio::SDL_SetAudioStreamFrequencyRatio(audio.audio_stream, 1.0);
@@ -167,6 +173,15 @@ pub fn play_idle_audio(device: &mut device::Device, idle_samples: u64) {
 }
 
 pub fn play_audio(device: &mut device::Device, dram_addr: usize, length: u64) {
+    if let Some(rec) = device.agent.recorder.as_mut() {
+        rec.push_n64_audio(
+            &device.rdram.mem,
+            dram_addr,
+            length as usize,
+            device.ai.freq,
+        );
+    }
+
     if device.ui.audio.audio_stream.is_null() {
         return;
     }

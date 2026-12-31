@@ -185,6 +185,10 @@ pub fn syscall(device: &mut device::Device, _opcode: u32) {
 }
 
 pub fn break_(device: &mut device::Device, _opcode: u32) {
+    if crate::gdb::notify_guest_break(device) {
+        device.cpu.branch_state.state = device::cpu::State::Exception;
+        return;
+    }
     device::exceptions::break_exception(device)
 }
 

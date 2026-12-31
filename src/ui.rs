@@ -70,6 +70,7 @@ pub struct Dirs {
 #[derive(Default)]
 pub struct Audio {
     pub audio_stream: *mut sdl3_sys::audio::SDL_AudioStream,
+    pub disabled: bool,
     pub gain: f32,
     pub frequency_ratio: f64,
     pub primary_buffer: Vec<i16>,
@@ -101,6 +102,7 @@ pub struct Storage {
 #[derive(Default)]
 pub struct Video {
     pub window: *mut sdl3_sys::video::SDL_Window,
+    pub headless: bool,
     pub fullscreen: bool,
     pub widescreen: bool,
     pub fps_tx: Option<tokio::sync::mpsc::UnboundedSender<bool>>,
@@ -330,6 +332,7 @@ impl Ui {
             },
             video: Video {
                 window: std::ptr::null_mut(),
+                headless: false,
                 fullscreen: false,
                 widescreen: false,
                 fps_tx: Some(fps_tx),

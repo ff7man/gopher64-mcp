@@ -239,6 +239,8 @@ fn controller_connected(device: &device::Device, port: usize) -> bool {
         netplay.connected[port]
     } else if let Some(playback) = &device.bk2_playback {
         playback.connected(port)
+    } else if (port == 0 && device.ui.video.headless) || device.agent.ports[port].has_override() {
+        true
     } else {
         device.ui.config.input.controller_enabled[port]
     }

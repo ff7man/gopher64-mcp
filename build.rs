@@ -152,12 +152,24 @@ fn main() {
 
         println!("cargo:rustc-link-search=native={}", runtime_dir);
         println!("cargo:rustc-link-lib=static=clang_rt.osx");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,/opt/homebrew/opt/molten-vk/lib");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,/Applications/Gopher64.app/Contents/Frameworks");
     }
 
-    volk_build.flag("-flto=thin");
-    rdp_build.flag("-flto=thin");
-    simd_build.flag("-flto=thin");
-    retroachievements_build.flag("-flto=thin");
+    let has_llvm_ar = std::env::var_os("AR").is_some()
+        || std::process::Command::new("llvm-ar")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+
+    if os != "macos" && has_llvm_ar {
+        volk_build.flag("-flto=thin");
+        rdp_build.flag("-flto=thin");
+        simd_build.flag("-flto=thin");
+        retroachievements_build.flag("-flto=thin");
+    }
 
     volk_build.compile("volk");
     rdp_build.compile("parallel-rdp");
@@ -216,6 +228,8 @@ fn main() {
         .allowlist_function("rdp_load_state")
         .allowlist_function("rdp_idle")
         .allowlist_function("rdp_set_fps")
+        .allowlist_function("rdp_capture_screen")
+        .allowlist_function("rdp_free_capture")
         .allowlist_function("get_joystick_event")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .generate()

@@ -98,6 +98,13 @@ pub fn data_read(
     access_size: AccessSize,
     cached: Option<u64>,
 ) -> u32 {
+    if device.debug.has_watchpoints {
+        let size = match access_size {
+            AccessSize::Dword => 8,
+            _ => 4,
+        };
+        crate::gdb::check_watchpoint_phys(device, phys_address, size, false);
+    }
     if let Some(virt_address) = cached {
         device::cache::dcache_read(device, virt_address, phys_address)
     } else {
@@ -116,6 +123,9 @@ pub fn data_write(
     mask: u32,
     cached: Option<u64>,
 ) {
+    if device.debug.has_watchpoints {
+        crate::gdb::check_watchpoint_phys(device, phys_address, 4, true);
+    }
     if let Some(virt_address) = cached {
         device::cache::dcache_write(device, virt_address, phys_address, value, mask)
     } else {
@@ -175,7 +185,8 @@ pub fn init(device: &mut device::Device) {
         } else if (MM_DOM2_ADDR2 >> 16..=(MM_DOM2_ADDR2 + 0xFFFFF) >> 16).contains(&i) {
             device.memory.memory_map_read[i] = device::cart::sram::read_mem;
             device.memory.memory_map_write[i] = device::cart::sram::write_mem;
-        } else if device.cart.rom.len() <= MM_IS_VIEWER - MM_CART_ROM
+        } else if (device.agent.force_is_viewer
+            || device.cart.rom.len() <= MM_IS_VIEWER - MM_CART_ROM)
             && i >= MM_IS_VIEWER >> 16
             && i <= (MM_IS_VIEWER + 0xFFFF) >> 16
         {

@@ -54,6 +54,8 @@ pub fn process(
                 netplay.inputs[channel]
             } else if let Some(playback) = &device.bk2_playback {
                 playback.input(channel)
+            } else if let Some(agent_input) = crate::agent::controller_input(device, channel) {
+                agent_input
             } else {
                 ui::input::get(&mut device.ui, channel)
             };

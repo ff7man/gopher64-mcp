@@ -108,6 +108,9 @@ pub fn dma_write(
 ) -> u64 {
     dram_addr &= device::rdram::RDRAM_MASK as u32;
     cart_addr &= CART_MASK as u32;
+    if device.debug.has_watchpoints {
+        crate::gdb::check_watchpoint_phys(device, dram_addr as u64, length as u64, true);
+    }
     let mut i = dram_addr;
     let mut j = cart_addr;
     while i < dram_addr + length {

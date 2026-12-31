@@ -70,6 +70,9 @@ void rdp_save_state(uint8_t *state);
 void rdp_load_state(GFX_INFO _gfx_info, const uint8_t *state,
                     size_t state_size);
 void rdp_set_fps(uint32_t fps, uint32_t vis);
+bool rdp_capture_screen(uint8_t **out_rgba, uint32_t *out_width,
+                        uint32_t *out_height);
+void rdp_free_capture(uint8_t *data);
 
 JoystickEvent get_joystick_event();
 

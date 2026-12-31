@@ -9,6 +9,8 @@
 #include <SDL3/SDL_vulkan.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <map>
 
 #ifdef _WIN32
@@ -112,6 +114,14 @@ static SDL_Window *window;
 static RDP::CommandProcessor *processor;
 static SDL_WSIPlatform *wsi_platform;
 static WSI *wsi;
+static Vulkan::ContextHandle headless_context;
+static Vulkan::DeviceHandle headless_device;
+static bool is_headless = false;
+static Vulkan::ImageHandle last_scanout_image;
+
+static Vulkan::Device &get_vulkan_device() {
+  return is_headless ? *headless_device : wsi->get_device();
+}
 
 static RDP_DEVICE rdp_device;
 static bool crop_letterbox;
@@ -494,7 +504,7 @@ static void rdp_new_processor() {
     gfx_info.upscale = 1;
   }
 
-  processor = new RDP::CommandProcessor(wsi->get_device(), gfx_info.RDRAM, 0,
+  processor = new RDP::CommandProcessor(get_vulkan_device(), gfx_info.RDRAM, 0,
                                         gfx_info.RDRAM_SIZE,
                                         gfx_info.RDRAM_SIZE / 2, flags);
   g_tmem = processor->get_tmem();
@@ -557,13 +567,7 @@ bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
   memset(&callback, 0, sizeof(CALL_BACK));
 
   window = (SDL_Window *)_window;
-  SDL_SyncWindow(window);
-  bool result = SDL_AddEventWatch(sdl_event_filter, nullptr);
-  if (!result) {
-    LOGE("Could not add event watch.\n");
-    return false;
-  }
-
+  is_headless = (window == nullptr);
   gfx_info = _gfx_info;
 
   if (gfx_info.crt) {
@@ -574,29 +578,53 @@ bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
     fragment_size = sizeof(plain_fragment_spirv);
   }
 
-  wsi = new WSI;
-  wsi_platform = new SDL_WSIPlatform;
-  wsi_platform->set_window(window);
-  wsi->set_platform(wsi_platform);
-  if (gfx_info.vsync) {
-    // VK_PRESENT_MODE_MAILBOX_KHR, fallback to VK_PRESENT_MODE_FIFO_KHR
-    wsi->set_present_mode(PresentMode::UnlockedNoTearing);
+  if (is_headless) {
+    if (!::Vulkan::Context::init_loader(nullptr)) {
+      LOGE("Failed to init headless vulkan loader.\n");
+      rdp_close();
+      return false;
+    }
+    headless_context = Util::make_handle<Vulkan::Context>();
+    if (!headless_context->init_instance_and_device(nullptr, 0, nullptr, 0)) {
+      LOGE("Failed to init headless vulkan instance/device.\n");
+      rdp_close();
+      return false;
+    }
+    headless_device = Util::make_handle<Vulkan::Device>();
+    headless_device->set_context(*headless_context);
+    headless_device->init_frame_contexts(2);
   } else {
-    // VK_PRESENT_MODE_MAILBOX_KHR, fallback to VK_PRESENT_MODE_IMMEDIATE_KHR
-    wsi->set_present_mode(PresentMode::UnlockedMaybeTear);
-  }
-  wsi->set_backbuffer_srgb(false);
-  Context::SystemHandles handles = {};
-  if (!::Vulkan::Context::init_loader(
-          (PFN_vkGetInstanceProcAddr)SDL_Vulkan_GetVkGetInstanceProcAddr())) {
-    LOGE("Failed to init vulkan loader.\n");
-    rdp_close();
-    return false;
-  }
-  if (!wsi->init_simple(1, handles)) {
-    LOGE("Failed to init parallel-rdp.\n");
-    rdp_close();
-    return false;
+    SDL_SyncWindow(window);
+    bool result = SDL_AddEventWatch(sdl_event_filter, nullptr);
+    if (!result) {
+      LOGE("Could not add event watch.\n");
+      return false;
+    }
+
+    wsi = new WSI;
+    wsi_platform = new SDL_WSIPlatform;
+    wsi_platform->set_window(window);
+    wsi->set_platform(wsi_platform);
+    if (gfx_info.vsync) {
+      // VK_PRESENT_MODE_MAILBOX_KHR, fallback to VK_PRESENT_MODE_FIFO_KHR
+      wsi->set_present_mode(PresentMode::UnlockedNoTearing);
+    } else {
+      // VK_PRESENT_MODE_MAILBOX_KHR, fallback to VK_PRESENT_MODE_IMMEDIATE_KHR
+      wsi->set_present_mode(PresentMode::UnlockedMaybeTear);
+    }
+    wsi->set_backbuffer_srgb(false);
+    Context::SystemHandles handles = {};
+    if (!::Vulkan::Context::init_loader(
+            (PFN_vkGetInstanceProcAddr)SDL_Vulkan_GetVkGetInstanceProcAddr())) {
+      LOGE("Failed to init vulkan loader.\n");
+      rdp_close();
+      return false;
+    }
+    if (!wsi->init_simple(1, handles)) {
+      LOGE("Failed to init parallel-rdp.\n");
+      rdp_close();
+      return false;
+    }
   }
 
   rdp_new_processor();
@@ -607,20 +635,22 @@ bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
     return false;
   }
 
-  message_font =
-      TTF_OpenFontIO(SDL_IOFromConstMem(font, font_size), true,
-                     message_font_size * SDL_GetWindowDisplayScale(window));
-  achievement_challenge_indicator_font =
-      TTF_OpenFontIO(SDL_IOFromConstMem(font, font_size), true,
-                     achievement_challenge_indicator_font_size *
-                         SDL_GetWindowDisplayScale(window));
-  if (!message_font || !achievement_challenge_indicator_font) {
-    LOGE("Failed to init fonts.\n");
-    rdp_close();
-    return false;
-  }
+  if (!is_headless) {
+    message_font =
+        TTF_OpenFontIO(SDL_IOFromConstMem(font, font_size), true,
+                       message_font_size * SDL_GetWindowDisplayScale(window));
+    achievement_challenge_indicator_font =
+        TTF_OpenFontIO(SDL_IOFromConstMem(font, font_size), true,
+                       achievement_challenge_indicator_font_size *
+                           SDL_GetWindowDisplayScale(window));
+    if (!message_font || !achievement_challenge_indicator_font) {
+      LOGE("Failed to init fonts.\n");
+      rdp_close();
+      return false;
+    }
 
-  wsi->begin_frame();
+    wsi->begin_frame();
+  }
 
   callback.emu_running = true;
   callback.enable_speedlimiter = enable_speedlimiter;
@@ -646,6 +676,7 @@ void rdp_close() {
 
   g_tmem = nullptr;
   g_hidden_rdram = nullptr;
+  last_scanout_image = Vulkan::ImageHandle();
 
   messages = std::queue<Message>();
   achievement_challenge_indicator_image = Vulkan::ImageHandle();
@@ -672,8 +703,17 @@ void rdp_close() {
     delete wsi_platform;
     wsi_platform = nullptr;
   }
+  if (headless_device) {
+    headless_device.reset();
+  }
+  if (headless_context) {
+    headless_context.reset();
+  }
 
-  SDL_RemoveEventWatch(sdl_event_filter, nullptr);
+  if (!is_headless) {
+    SDL_RemoveEventWatch(sdl_event_filter, nullptr);
+  }
+  is_headless = false;
 }
 
 static void calculate_viewport(float *x, float *y, float *width, float *height,
@@ -751,7 +791,7 @@ static uint32_t pop_message_callback(void *userdata, SDL_TimerID timerID,
   return 0;
 }
 
-static void render_frame(Vulkan::Device &device) {
+static RDP::ScanoutOptions build_scanout_options() {
   RDP::ScanoutOptions options = {};
   options.persist_frame_on_invalid_input = true;
   options.blend_previous_frame = !gfx_info.ssaa;
@@ -783,8 +823,21 @@ static void render_frame(Vulkan::Device &device) {
       options.crop_rect.bottom = 30;
     }
   }
+  return options;
+}
+
+static void render_frame(Vulkan::Device &device) {
+  RDP::ScanoutOptions options = build_scanout_options();
 
   Vulkan::ImageHandle image = processor->scanout(options);
+  if (image) {
+    last_scanout_image = image;
+  }
+
+  if (is_headless) {
+    device.next_frame_context();
+    return;
+  }
 
   Vulkan::ResourceLayout vertex_layout = {};
   Vulkan::ResourceLayout fragment_layout = {};
@@ -875,11 +928,14 @@ void rdp_set_vi_register(uint32_t reg, uint32_t value) {
 }
 
 void rdp_render_frame() {
-  auto &device = wsi->get_device();
+  auto &device = get_vulkan_device();
   render_frame(device);
 }
 
 void rdp_update_screen() {
+  if (is_headless) {
+    return;
+  }
   if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
     return;
   }
@@ -983,11 +1039,100 @@ static void push_onscreen_message(void *data) {
 }
 
 void rdp_onscreen_message(const char *message, MESSAGE_LENGTH milliseconds) {
+  if (is_headless) {
+    return;
+  }
   Message *data = new Message;
   data->message = message;
   data->milliseconds = static_cast<uint64_t>(milliseconds);
   data->image = Vulkan::ImageHandle();
   SDL_RunOnMainThread(push_onscreen_message, data, false);
+}
+
+bool rdp_capture_screen(uint8_t **out_rgba, uint32_t *out_width,
+                        uint32_t *out_height) {
+  if (!processor || !out_rgba || !out_width || !out_height) {
+    return false;
+  }
+  *out_rgba = nullptr;
+  *out_width = 0;
+  *out_height = 0;
+
+  processor->idle();
+  auto &device = get_vulkan_device();
+
+  if (last_scanout_image) {
+    uint32_t w = last_scanout_image->get_width();
+    uint32_t h = last_scanout_image->get_height();
+    if (w > 0 && h > 0) {
+      size_t byte_len = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
+      Vulkan::BufferCreateInfo info = {};
+      info.size = byte_len;
+      info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+      info.domain = Vulkan::BufferDomain::CachedHost;
+      auto readback = device.create_buffer(info);
+
+      auto cmd = device.request_command_buffer();
+      cmd->image_barrier(*last_scanout_image,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                         VK_PIPELINE_STAGE_2_COPY_BIT,
+                         VK_ACCESS_TRANSFER_READ_BIT);
+      cmd->copy_image_to_buffer(*readback, *last_scanout_image, 0, {},
+                                {w, h, 1}, 0, 0,
+                                {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1});
+      cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+      cmd->image_barrier(*last_scanout_image,
+                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                         VK_PIPELINE_STAGE_2_COPY_BIT, 0,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
+      Vulkan::Fence fence;
+      device.submit(cmd, &fence);
+      fence->wait();
+
+      uint8_t *buf = static_cast<uint8_t *>(malloc(byte_len));
+      if (!buf) {
+        return false;
+      }
+      const void *mapped =
+          device.map_host_buffer(*readback, Vulkan::MEMORY_ACCESS_READ_BIT);
+      memcpy(buf, mapped, byte_len);
+      device.unmap_host_buffer(*readback, Vulkan::MEMORY_ACCESS_READ_BIT);
+
+      *out_rgba = buf;
+      *out_width = w;
+      *out_height = h;
+      return true;
+    }
+  }
+
+  std::vector<RDP::RGBA> colors;
+  unsigned w = 0, h = 0;
+  processor->scanout_sync(colors, w, h, build_scanout_options());
+  if (w == 0 || h == 0 || colors.empty()) {
+    return false;
+  }
+  size_t byte_len = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
+  uint8_t *buf = static_cast<uint8_t *>(malloc(byte_len));
+  if (!buf) {
+    return false;
+  }
+  memcpy(buf, colors.data(), byte_len);
+  *out_rgba = buf;
+  *out_width = w;
+  *out_height = h;
+  return true;
+}
+
+void rdp_free_capture(uint8_t *data) {
+  if (data) {
+    free(data);
+  }
 }
 
 // Rough RDP timing model used to schedule the DP interrupt after SyncFull.
@@ -1283,7 +1428,7 @@ static void rdp_set_fps_callback(void *userdata) {
 }
 
 void rdp_set_fps(uint32_t fps, uint32_t vis) {
-  if (display_fps) {
+  if (!is_headless && display_fps) {
     FPS_DATA *data = new FPS_DATA;
     data->fps = fps;
     data->vis = vis;

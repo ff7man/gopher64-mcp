@@ -1,12 +1,17 @@
 #![deny(warnings)]
 
+pub mod agent;
 mod cheats;
 mod device;
+pub mod gdb;
+pub mod mcp;
 mod netplay;
+pub mod png_encode;
 mod retroachievements;
 mod savestates;
 mod ui;
-use clap::Parser;
+pub mod video_record;
+use clap::{Parser, Subcommand};
 #[cfg(target_os = "android")]
 use slint::ComponentHandle;
 use std::io::Error;
@@ -16,9 +21,118 @@ use ui::android;
 
 /// N64 emulator
 #[derive(Parser, Debug)]
-#[command(author, version=env!("GIT_DESCRIBE"), about, long_about = None, arg_required_else_help = if cfg!(feature = "gui") { false } else { true })]
+#[command(
+    author,
+    version = env!("GIT_DESCRIBE"),
+    about,
+    long_about = None,
+    subcommand_negates_reqs = true,
+    arg_required_else_help = if cfg!(feature = "gui") { false } else { true }
+)]
 pub struct Args {
+    #[command(subcommand)]
+    pub subcommand: Option<TopSubcommand>,
     pub game: Option<String>,
+    #[arg(
+        long,
+        help = "Run with headless Vulkan (no SDL window, no audio, no focus theft)"
+    )]
+    pub headless: bool,
+    #[arg(long, help = "Disable audio output")]
+    pub no_audio: bool,
+    #[arg(long, value_name = "N", help = "Run for N VI frames and then exit")]
+    pub frames: Option<u64>,
+    #[arg(
+        long,
+        value_name = "PNG_PATH",
+        help = "Save a PNG screenshot when --frames completes"
+    )]
+    pub screenshot: Option<std::path::PathBuf>,
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Save a PNG screenshot every N frames into --screenshot-dir"
+    )]
+    pub screenshot_every: Option<u64>,
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Directory for --screenshot-every frames"
+    )]
+    pub screenshot_dir: Option<std::path::PathBuf>,
+    #[arg(
+        long,
+        value_name = "VIDEO_PATH",
+        help = "Record video (.mp4, .webm, or .gif) with N64 audio from boot until --frames or exit"
+    )]
+    pub record: Option<std::path::PathBuf>,
+    #[arg(
+        long,
+        value_name = "FPS",
+        help = "Target FPS for video recording (defaults to 60 NTSC / 50 PAL)"
+    )]
+    pub record_fps: Option<u32>,
+    #[arg(
+        long,
+        value_name = "WxH",
+        default_value = "640x480",
+        help = "Output video resolution WxH (default 640x480)"
+    )]
+    pub record_size: String,
+    #[arg(long, help = "Disable audio track when recording video")]
+    pub record_no_audio: bool,
+    #[arg(
+        long,
+        value_name = "SCRIPT",
+        help = "Deterministic input script, e.g. 'wait:60,press:START:10,wait:30,screenshot:/tmp/s.png'"
+    )]
+    pub input_script: Option<String>,
+    #[arg(
+        long,
+        value_name = "PORT_OR_ADDR",
+        help = "Start MIPS64 GDB Remote Serial Protocol stub on TCP port or HOST:PORT (e.g. 1234)"
+    )]
+    pub gdb: Option<String>,
+    #[arg(
+        long,
+        help = "Wait for GDB attachment at 0xBFC00000 before executing the first instruction"
+    )]
+    pub gdb_wait: bool,
+    #[arg(
+        long,
+        help = "Halt execution when the CPU reaches the ROM header entry point (after PIF + IPL3 load)"
+    )]
+    pub halt_at_entry: bool,
+    #[arg(long, help = "Start emulator in paused state")]
+    pub paused: bool,
+    #[arg(
+        long,
+        value_name = "SOCKET_PATH",
+        help = "Enable JSON control Unix socket for `gopher64 ctl` (e.g. /tmp/gopher64.sock)"
+    )]
+    pub control_socket: Option<std::path::PathBuf>,
+    #[arg(
+        long,
+        help = "Enable default agent control socket (/tmp/gopher64.sock) and ISViewer capture"
+    )]
+    pub agent: bool,
+    #[arg(
+        long,
+        value_name = "PORT",
+        help = "Enable JSON control TCP server on 127.0.0.1:PORT"
+    )]
+    pub control_port: Option<u16>,
+    #[arg(
+        long,
+        help = "Always enable ISViewer debug output at 0x13FF0000 even for 64MB+ ROMs"
+    )]
+    pub force_is_viewer: bool,
+    #[arg(
+        long,
+        value_name = "LOG_PATH",
+        help = "Mirror ISViewer debug output (libdragon debugf) to a file"
+    )]
+    pub is_viewer_log: Option<std::path::PathBuf>,
     #[arg(short, long)]
     pub fullscreen: bool,
     #[arg(long)]
@@ -121,6 +235,14 @@ pub struct Args {
     pub ra_password: Option<String>,
 }
 
+#[derive(Subcommand, Debug)]
+pub enum TopSubcommand {
+    /// Send control commands (screenshot, record-start, reset, press, input, step-frame, regs, mem-read, logs, quit) to a running gopher64 instance
+    Ctl(agent::CtlArgs),
+    /// Run a Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio
+    Mcp(mcp::McpArgs),
+}
+
 #[cfg(feature = "gui")]
 fn set_app_id() {
     if let Err(e) = slint::set_xdg_app_id(ui::APP_ID) {
@@ -142,6 +264,13 @@ pub fn create_runtime() -> (tokio::sync::oneshot::Sender<()>, tokio::runtime::Ha
 }
 
 pub fn run(args: Args, arg_count: usize) -> std::io::Result<()> {
+    if let Some(sub) = args.subcommand {
+        return match sub {
+            TopSubcommand::Ctl(ctl_args) => agent::run_ctl_client(ctl_args),
+            TopSubcommand::Mcp(mcp_args) => mcp::run_mcp_server(mcp_args),
+        };
+    }
+
     let dirs = ui::get_dirs();
 
     std::fs::create_dir_all(&dirs.config_dir)?;
@@ -190,8 +319,43 @@ pub fn run(args: Args, arg_count: usize) -> std::io::Result<()> {
             .transpose()?;
         let mut device = device::Device::new(true);
         device.bk2_playback = playback;
+        device.ui.video.headless = args.headless;
+        device.ui.audio.disabled = args.no_audio || args.headless;
+        device.agent.rom_path = Some(file_path.clone());
+        device.agent.target_frames = args.frames;
+        device.agent.exit_screenshot = args.screenshot;
+        device.agent.screenshot_every = args.screenshot_every;
+        device.agent.screenshot_dir = args.screenshot_dir;
+        device.agent.startup_record_path = args.record;
+        device.agent.record_fps = args.record_fps;
+        device.agent.record_size =
+            video_record::parse_dimensions(&args.record_size).map_err(Error::other)?;
+        device.agent.record_no_audio = args.record_no_audio;
+        device.agent.halt_at_entry = args.halt_at_entry;
+        device.agent.paused = args.paused;
+        device.agent.force_is_viewer =
+            args.force_is_viewer || args.agent || args.is_viewer_log.is_some();
+        device.agent.is_viewer_log_file = args.is_viewer_log;
 
-        if args.disable_speed_limiter {
+        if let Some(script_str) = &args.input_script {
+            device.agent.script = agent::parse_input_script(script_str).map_err(Error::other)?;
+        }
+
+        if let Some(gdb_addr) = &args.gdb {
+            gdb::init_server(&mut device, gdb_addr, args.gdb_wait)?;
+        }
+
+        let control_sock = args.control_socket.or_else(|| {
+            (cfg!(unix) && args.agent && args.control_port.is_none())
+                .then(|| std::path::PathBuf::from(agent::DEFAULT_CONTROL_SOCKET))
+        });
+        let control_port = args
+            .control_port
+            .or((cfg!(not(unix)) && args.agent).then_some(agent::DEFAULT_CONTROL_PORT));
+        agent::start_control_servers(&mut device, control_sock.as_deref(), control_port)?;
+        device.agent.update_trap_flag();
+
+        if args.disable_speed_limiter || args.headless {
             device.ui.speed_limiter.enabled = false;
         }
 

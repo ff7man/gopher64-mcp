@@ -1,99 +1,104 @@
-# gopher64
-Gopher64 is a cross-platform N64 emulator. Some notable features:
-* Rollback netplay
-* Homebrew support
-* Upscaling
-* CRT shader
-* Emulate CPU overclocking
-* Cheats
-* Savestates
-* RetroAchievements
+# gopher64-mcp
 
-## download
+An agentic, developer-focused build of [Gopher64](https://github.com/gopher64/gopher64) (cross-platform Rust + `parallel-rdp` Vulkan Nintendo 64 emulator) with a built-in **Model Context Protocol (MCP) server**, **headless Vulkan execution**, **CLI PNG screenshots & MP4/WebM/GIF video+audio recording**, **programmatic controller input injection**, **live ROM reload/reset**, and a **MIPS64 VR4300 GDB stub** capable of debugging N64 ROMs as they load via PI DMA.
 
-<a href="https://loganmc10.itch.io/gopher64"><img src="https://static.itch.io/images/badge.svg" width="200" ></a>
+Full CLI, MCP, and GDB documentation: **[AGENTIC.md](./AGENTIC.md)**
 
-Windows:
-* Standalone executable: [gopher64-windows-x86_64.exe](https://github.com/gopher64/gopher64/releases/latest/download/gopher64-windows-x86_64.exe)
+---
 
-MacOS:
-* App Bundle: [gopher64-macos-aarch64.zip](https://github.com/gopher64/gopher64/releases/latest/download/gopher64-macos-aarch64.zip)
-* Homebrew: `brew install --cask gopher64`
+## Agentic & Developer Features
 
-Linux:
-* Standalone executable: [gopher64-linux-x86_64](https://github.com/gopher64/gopher64/releases/latest/download/gopher64-linux-x86_64)
-* Flatpak: `flatpak install flathub io.github.gopher64.gopher64`
+* **Built-in MCP Server (`gopher64 mcp`)**: Self-contained JSON-RPC 2.0 stdio MCP server with 16 tools (`launch_rom`, `screenshot`, `record_start`, `record_stop`, `press_buttons`, `set_input`, `clear_input`, `step_frames`, `step_instructions`, `pause`, `resume`, `reset_rom`, `get_registers`, `read_memory`, `write_memory`, `set_breakpoint`, `get_logs`, `status`, `stop_rom`) — no external Python or Node runtime required.
+* **Headless Vulkan Rendering (`--headless`)**: Runs `parallel-rdp` directly on Vulkan/MoltenVK offscreen with zero SDL window popup, zero audio device contention, and zero desktop focus theft.
+* **Screenshots & Video + N64 Audio Recording**: Capture atomic PNG screenshots (`--screenshot`, `ctl screenshot`) and 4:3 resolution-normalized `.mp4` (H.264 + AAC), `.webm` (VP9 + Opus), or `.gif` clips (`--record`, `ctl record-start`/`record-stop`) with 48 kHz resampled N64 AI audio (requires `ffmpeg` on `PATH` for video encoding).
+* **Live CLI Control (`gopher64 ctl`) & Input Scripting**: Step exact frames or CPU instructions, press/hold N64 buttons and analog sticks, inspect registers and memory, read `libdragon` `debugf`/ISViewer logs (`--force-is-viewer`), and trigger soft NMI resets, cold reboots, or `--reload` from disk.
+* **MIPS64 VR4300 GDB Remote Serial Protocol (`--gdb`)**:
+  * `--gdb-wait` halts at `0xBFC00000` before PIF/IPL3 runs; `--halt-at-entry` runs PIF + IPL3 and halts automatically at the ROM header entry point (e.g. `0x80000400`).
+  * **DMA-safe execution breakpoints (`Z0`/`Z1`)** survive IPL3 and overlay PI DMA transfers.
+  * **CPU + PI DMA hardware watchpoints (`Z2`/`Z3`/`Z4`)** trap on both CPU memory accesses and cartridge-to-RDRAM PI DMA loads (`watch *(int*)0x80000400`).
 
-Android:
-* APK: [gopher64-android.apk](https://github.com/gopher64/gopher64/releases/latest/download/gopher64-android.apk)
-* [Play Store](https://play.google.com/store/apps/details?id=io.github.gopher64.gopher64)
+---
 
-## wiki
+## Downloads
 
-https://github.com/gopher64/gopher64/wiki
+Prebuilt binaries for **Windows**, **Linux**, and **macOS** are available on the [**Releases**](https://github.com/ff7man/gopher64-mcp/releases/latest) page:
 
-## discord
+* **Windows (x86_64 & ARM64)**:
+  * `gopher64-cli-windows-x86_64.exe` / `gopher64-cli-windows-aarch64.exe` — Console executable for MCP (`gopher64 mcp`), CLI (`--headless`), and `gopher64 ctl`
+  * `gopher64-windows-x86_64.exe` / `gopher64-windows-aarch64.exe` — Full GUI + CLI build
+* **Linux (x86_64 & ARM64)**:
+  * `gopher64-linux-x86_64` / `gopher64-linux-aarch64` — Full GUI + headless CLI + MCP build
+  * `gopher64-cli-linux-x86_64` / `gopher64-cli-linux-aarch64` — Lightweight CLI/headless/MCP build
+* **macOS (Apple Silicon ARM64)**:
+  * `gopher64-macos-aarch64.zip` — `Gopher64.app` bundle containing `Contents/MacOS/gopher64` (GUI), `Contents/MacOS/gopher64-cli` (CLI/MCP), and bundled `libMoltenVK.dylib`
 
-[Discord invite link](https://discord.gg/9RGXq8W8JQ)
+---
 
-## controls
+## Quick Start
 
-Keys are mapped according to [these defaults](https://github.com/gopher64/gopher64/wiki/Default-Keyboard-Setup). Xbox-style controllers also have a [default mapping applied](https://github.com/gopher64/gopher64/wiki/Default-Gamepad-Setup).
-
-## netplay
-
-Gopher64 supports P2P rollback netplay (online play with others).
-
-Please read the [guide](https://github.com/gopher64/gopher64/wiki/Netplay-Guide) before trying out netplay.
-
-## portable mode
-
-If you would like to keep all the game data in the same folder as the executable, you just need to create a file called "portable.txt" in the same directory as the executable.
-
-## flatpak
-
-If you want to run the flatpak from the command line, you need to add the `--filesystem=host:ro` option, for example:
-
-```
-flatpak run --filesystem=host:ro io.github.gopher64.gopher64 /path/to/rom.z64
+### 1. MCP Client Configuration (`mcp_config.json`)
+```json
+{
+  "mcpServers": {
+    "gopher64": {
+      "command": "/path/to/gopher64-cli",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
-## building and usage
-
-1. [Install dependencies (Linux)](#linux-build-dependencies)
-2. [Install rust](https://www.rust-lang.org/tools/install)
-3. `git clone --recursive https://github.com/gopher64/gopher64.git`
-4. `cd gopher64`
-5. `git submodule update --init --recursive`
-6. `cargo build --release`
-7. `./target/release/gopher64 /path/to/rom.z64`
-
-### Linux build dependencies
-1. [Install the SDL3 dependencies](https://wiki.libsdl.org/SDL3/README-linux#build-dependencies)
-2. ```
-   sudo apt install clang llvm
-   ```
-
-### android environment
-ANDROID_HOME needs to be set before building, for example:
-```
-export ANDROID_HOME=~/Android/Sdk
+### 2. One-Shot Headless Screenshot & Video Capture
+```bash
+gopher64 rom.z64 \
+  --headless --force-is-viewer --frames 180 \
+  --input-script "wait:60,press:START:10,wait:60" \
+  --screenshot boot.png \
+  --record boot.mp4
 ```
 
-## contributing
+### 3. Live `gopher64 ctl` Control
+```bash
+gopher64 rom.z64 --headless --agent --paused &
+gopher64 ctl step-frame 60 --screenshot frame60.png
+gopher64 ctl resume
+gopher64 ctl press START --frames 6 --wait
+gopher64 ctl record-start clip.mp4 --frames 180 --wait
+gopher64 ctl reset --reload
+gopher64 ctl quit
+```
 
-PRs that are vibe coded and/or co-authored by AI agents (Plan/Agent mode) are not permitted. If you are going to submit a PR, it should be scoped to a single feature/improvement.
+### 4. GDB Load-Time Debugging
+```bash
+gopher64 rom.z64 --headless --agent --gdb 1234 --gdb-wait &
+gdb rom.elf \
+  -ex "target remote 127.0.0.1:1234" \
+  -ex "watch *(int*)0x80000400" \
+  -ex "break _start" \
+  -ex "continue"
+```
 
-Please contact me via a GitHub issue or Discord (loganmc10) before doing substantial work on a PR.
+---
 
-## license
+## Building from Source
 
-Gopher64 is licensed under the GPLv3 license. Many portions of gopher64 have been adapted from mupen64plus and/or ares. The license for mupen64plus can be found [here](https://github.com/mupen64plus/mupen64plus-core/blob/master/LICENSES). The license for ares can be found [here](https://github.com/ares-emulator/ares/blob/master/LICENSE).
+```bash
+git clone --recursive https://github.com/ff7man/gopher64-mcp.git
+cd gopher64-mcp
+# CLI / headless / MCP build (no Slint GUI dependency):
+cargo build --release --no-default-features
+# Or full GUI + CLI + MCP build:
+cargo build --release
+```
 
-## privacy and code signing policy
+* **macOS**: `brew install molten-vk ffmpeg gdb` (`MACOSX_DEPLOYMENT_TARGET=15.0`)
+* **Linux**: Install [SDL3 build dependencies](https://wiki.libsdl.org/SDL3/README-linux#build-dependencies), `clang`, `llvm`, and `ffmpeg`
+* **Windows**: Install Rust (`msvc`), LLVM/Clang (`clang-cl`), and `ffmpeg`
 
-Free code signing for the Windows release is provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+---
 
-During online netplay sessions, the server logs your IP address and basic session information (game title and session name) for operational purposes. No additional personal data is collected or stored.
+## License & Upstream Credits
 
-If you enable the RetroAchievements feature, some data is sent to their systems. Please see their terms [here](https://retroachievements.org/terms).
+Based on [**Gopher64**](https://github.com/gopher64/gopher64) by Logan McNaughton (`loganmc10`) and contributors, with portions adapted from [mupen64plus](https://github.com/mupen64plus/mupen64plus-core) and [ares](https://github.com/ares-emulator/ares), and [`parallel-rdp`](https://github.com/Themaister/parallel-rdp-standalone) by Hans-Kristian Arntzen.
+
+Licensed under the **GPLv3** license — see [LICENSE](./LICENSE).

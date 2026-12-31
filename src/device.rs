@@ -54,6 +54,7 @@ pub fn run_game(
     ra_config: retroachievements::RAConfig,
     netplay_config: Option<netplay::NetplayConfig>,
 ) {
+    device.agent.game_settings = Some(game_settings.clone());
     device.cpu.overclock = game_settings.overclock;
     if game_settings.disable_expansion_pak {
         device.rdram.size = 0x400000;
@@ -64,6 +65,9 @@ pub fn run_game(
     }
 
     cart::rom::init(device, rom_contents); // cart needs to come before rdram
+    device.agent.entry_point_vaddr = crate::agent::rom_entry_point_vaddr(&device.cart.rom);
+    crate::agent::init_startup_recording(device);
+    device.agent.update_trap_flag();
 
     // rdram pointer is shared with parallel-rdp and retroachievements
     rdram::init(device);
@@ -122,6 +126,9 @@ pub fn run_game(
 
     cpu::run(device);
 
+    crate::agent::finalize_recording_on_exit(device);
+    crate::agent::cleanup_control_servers(device);
+
     retroachievements::unload_game(discord_watch_tx, discord_handle);
 
     ui::storage::write_saves(device);
@@ -139,7 +146,7 @@ fn set_rng() -> rand::rngs::Xoshiro256PlusPlus {
     rand::rngs::Xoshiro256PlusPlus::try_from_rng(&mut rand::rngs::SysRng).unwrap()
 }
 
-fn init_rng_rtc(device: &mut Device, fixed_rng_seed: Option<u64>) {
+pub(crate) fn init_rng_rtc(device: &mut Device, fixed_rng_seed: Option<u64>) {
     let mut rng_seed = fixed_rng_seed.unwrap_or_else(|| set_rng().next_u64());
     if let Some(netplay) = &mut device.netplay {
         if netplay.player_number == 0 {
@@ -266,6 +273,10 @@ pub struct Device {
     pub bk2_playback: Option<controller::bk2::Playback>,
     #[serde(skip)]
     pub ui: ui::Ui,
+    #[serde(skip)]
+    pub debug: crate::gdb::DebugState,
+    #[serde(skip)]
+    pub agent: crate::agent::AgentState,
     pub byte_swap: usize,
     pub cpu: cpu::Cpu,
     pub pif: pif::Pif,
@@ -329,6 +340,8 @@ impl Device {
             } else {
                 ui::Ui::default()
             },
+            debug: crate::gdb::DebugState::default(),
+            agent: crate::agent::AgentState::default(),
             byte_swap,
             cpu: cpu::Cpu {
                 cop0: cop0::Cop0 {

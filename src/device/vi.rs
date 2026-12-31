@@ -206,6 +206,10 @@ pub fn update_screen(device: &mut device::Device) {
         ui::video::update_screen();
         device.ui.speed_limiter.frame_counter += 1;
         let _ = device.ui.video.vis_tx.as_ref().unwrap().send(true);
+        crate::agent::on_frame(device);
+        if !device.cpu.running {
+            return;
+        }
     }
 
     // Loading restores CPU state, so don't let a pending load undo a stop.

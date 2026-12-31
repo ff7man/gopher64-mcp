@@ -34,13 +34,75 @@ fn build_gfx_info(device: &mut device::Device, netplay: bool) -> GFX_INFO {
     }
 }
 
+fn configure_macos_vulkan_library() {
+    #[cfg(target_os = "macos")]
+    {
+        if std::env::var_os("GRANITE_VULKAN_LIBRARY").is_some() {
+            return;
+        }
+        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(exe_dir) = exe.parent()
+        {
+            candidates.push(exe_dir.join("../Frameworks/libMoltenVK.dylib"));
+            candidates.push(exe_dir.join("libMoltenVK.dylib"));
+        }
+        candidates.push(std::path::PathBuf::from(
+            "/opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib",
+        ));
+        candidates.push(std::path::PathBuf::from(
+            "/usr/local/opt/molten-vk/lib/libMoltenVK.dylib",
+        ));
+        candidates.push(std::path::PathBuf::from(
+            "/Applications/Gopher64.app/Contents/Frameworks/libMoltenVK.dylib",
+        ));
+        for candidate in candidates {
+            if candidate.exists() {
+                if let Some(s) = candidate.to_str() {
+                    unsafe {
+                        std::env::set_var("GRANITE_VULKAN_LIBRARY", s);
+                        if let Ok(c_path) = std::ffi::CString::new(s) {
+                            sdl3_sys::hints::SDL_SetHint(
+                                sdl3_sys::hints::SDL_HINT_VULKAN_LIBRARY,
+                                c_path.as_ptr(),
+                            );
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+}
+
 pub fn init(device: &mut device::Device, netplay: bool) {
-    ui::sdl_init(sdl3_sys::init::SDL_INIT_VIDEO);
-    ui::ttf_init();
+    configure_macos_vulkan_library();
 
     unsafe {
         std::env::set_var("PARALLEL_RDP_SINGLE_THREADED_COMMAND", "1");
     }
+
+    if device.ui.video.headless {
+        device.ui.video.window = std::ptr::null_mut();
+        let gfx_info = build_gfx_info(device, netplay);
+        unsafe {
+            if !rdp_init(
+                std::ptr::null_mut(),
+                gfx_info,
+                std::ptr::null(),
+                0,
+                device.ui.storage.save_state_slot,
+                device.ui.speed_limiter.enabled,
+            ) {
+                panic!("Failed to init headless parallel-rdp.");
+            }
+        }
+        fps_counter(&mut device.ui);
+        return;
+    }
+
+    ui::sdl_init(sdl3_sys::init::SDL_INIT_VIDEO);
+    ui::ttf_init();
 
     #[cfg(all(target_os = "android", target_arch = "aarch64"))]
     {
@@ -175,8 +237,27 @@ fn fps_counter(ui: &mut ui::Ui) {
 pub fn close(ui: &ui::Ui) {
     unsafe {
         rdp_close();
-        sdl3_sys::video::SDL_DestroyWindow(ui.video.window);
+        if !ui.video.window.is_null() {
+            sdl3_sys::video::SDL_DestroyWindow(ui.video.window);
+        }
     }
+}
+
+pub fn capture_screen() -> Option<(Vec<u8>, u32, u32)> {
+    let mut ptr: *mut u8 = std::ptr::null_mut();
+    let mut width: u32 = 0;
+    let mut height: u32 = 0;
+    let ok = unsafe { rdp_capture_screen(&mut ptr, &mut width, &mut height) };
+    if !ok || ptr.is_null() || width == 0 || height == 0 {
+        if !ptr.is_null() {
+            unsafe { rdp_free_capture(ptr) };
+        }
+        return None;
+    }
+    let len = (width as usize) * (height as usize) * 4;
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len).to_vec() };
+    unsafe { rdp_free_capture(ptr) };
+    Some((bytes, width, height))
 }
 
 pub fn update_screen() {

@@ -384,6 +384,12 @@ fn handle_hotkeys(keys: u32, last_key_state: u32) {
 }
 
 pub fn get(ui: &mut ui::Ui, channel: usize) -> InputData {
+    if ui.video.headless || ui.input.keyboard_state.is_null() {
+        return InputData {
+            data: 0,
+            pak_change_pressed: false,
+        };
+    }
     handle_joystick_events(ui);
 
     let profile_name = &ui.config.input.input_profile_binding[channel];
@@ -530,6 +536,10 @@ pub fn get_joysticks() -> Vec<sdl3_sys::joystick::SDL_JoystickID> {
 
 pub fn init(device: &mut device::Device, _netplay: bool) {
     let ui = &mut device.ui;
+    if ui.video.headless {
+        ui.input.keyboard_state = std::ptr::null();
+        return;
+    }
     ui::sdl_init(sdl3_sys::init::SDL_INIT_GAMEPAD);
 
     ui.input.keyboard_state =

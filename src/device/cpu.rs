@@ -261,6 +261,24 @@ pub fn in_delay_slot_taken(device: &device::Device) -> bool {
 pub fn run(device: &mut device::Device) {
     device.cpu.running = true;
     while device.cpu.running {
+        device.agent.poll_ticker = device.agent.poll_ticker.wrapping_add(1);
+        if (device.agent.poll_ticker & 0xFFF) == 0 {
+            crate::agent::poll_periodic(device);
+            if !device.cpu.running {
+                break;
+            }
+        }
+
+        if (device.debug.trap_check_needed || device.agent.trap_check_needed)
+            && !crate::agent::before_instruction(device)
+        {
+            if !device.cpu.running {
+                break;
+            }
+            continue;
+        }
+
+        device.agent.instruction_count = device.agent.instruction_count.wrapping_add(1);
         device.cpu.gpr[0] = 0; // gpr 0 is read only
         let (cached, err);
         (device.cpu.pc_phys, cached, err) = device::memory::translate_address(
@@ -269,6 +287,12 @@ pub fn run(device: &mut device::Device) {
             device::memory::AccessType::Read,
         );
         if err {
+            if device.debug.single_step
+                || device.debug.watchpoint_hit.is_some()
+                || device.agent.pending_step_wait.is_some()
+            {
+                crate::agent::after_instruction(device);
+            }
             continue; // TLB exception
         }
 
@@ -319,6 +343,13 @@ pub fn run(device: &mut device::Device) {
         device::cop0::add_cycles(device, 1);
         if device.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] > device.cpu.next_event_count {
             device::events::trigger_event(device)
+        }
+
+        if device.debug.single_step
+            || device.debug.watchpoint_hit.is_some()
+            || device.agent.pending_step_wait.is_some()
+        {
+            crate::agent::after_instruction(device);
         }
     }
 }
